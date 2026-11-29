@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>手術室病人傳送系統</title>
+    <!-- Bootstrap 5 & Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css" rel="stylesheet">
+    <!-- html5-qrcode 掃描套件 -->
+    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+
+    <style>
+        body {
+            background-color: #f2f4f7;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            padding-bottom: 30px;
+            user-select: none;
+        }
+
+        /* 頂部固定導覽列 */
+        .app-header {
+            background: #0d6efd;
+            color: white;
+            position: sticky;
+            top: 0;
+            z-index: 1020;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+        }
+
+        /* 病人清單卡片 */
+        .patient-card {
+            border: none;
+            border-radius: 14px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+            transition: transform 0.15s ease, background-color 0.2s ease;
+            cursor: pointer;
+            position: relative;
+            overflow: hidden;
+        }
+        .patient-card:active {
+            transform: scale(0.98);
+        }
+
+        /* 狀態左側色條 */
+        .status-pending { border-left: 6px solid #0d6efd; background-color: #ffffff; }
+        .status-in-transit { border-left: 6px solid #fd7e14; background-color: #fff9f2; }
+        
+        /* 已完成傳送：淡灰色樣式 */
+        .status-completed {
+            border-left: 6px solid #adb5bd;
+            background-color: #e9ecef !important;
+            color: #6c757d !important;
+            opacity: 0.85;
+        }
+
+        /* 右側運送方式圖示框 */
+        .transport-icon-box {
+            width: 54px;
+            height: 54px;
+            border-radius: 12px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.4rem;
+            background-color: #f1f5f9;
+            color: #334155;
+        }
+        .status-completed .transport-icon-box {
+            background-color: #dee2e6;
+            color: #6c757d;
+        }
+
+        /* 時間標籤區塊 */
+        .time-badge {
+            font-size: 0.85rem;
+            padding: 4px 8px;
+            border-radius: 6px;
+            background: #f8f9fa;
+            border: 1px solid #dee2e6;
+        }
+
+        /* 彈出掃描大卡片 Modal 樣式 */
+        .scan-modal-content {
+            border-radius: 20px;
+            border: none;
+            transition: background-color 0.3s ease;
+        }
+        /* 辨識狀態底色 */
+        .bg-verify-default { background-color: #ffffff; }
+        .bg-verify-error { background-color: #f8d7da !important; }   /* 淡紅色 */
+        .bg-verify-success { background-color: #d1e7dd !important; } /* 淡綠色 */
+
+        /* QR Code 掃描框置中容器 */
+        #qr-reader-container {
+            width: 250px;
+            height: 250px;
+            margin: 0 auto;
+            border-radius: 16px;
+            overflow: hidden;
+            background: #000;
+            position: relative;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+        }
+
+        /* 大型操作按鈕 */
+        .btn-xl {
+            padding: 14px 20px;
+            font-size: 1.25rem;
+            font-weight: 700;
+            border-radius: 12px;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 頂部 Header 與日期切換 -->
+    <header class="app-header px-3 py-2">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <span class="fw-bold fs-5"><i class="bi bi-hospital me-1"></i>手術病人傳送</span>
+            <span class="badge bg-light text-primary rounded-pill px-3 py-1">傳送員：王小明</span>
+        </div>
+        <!-- 日期選擇器（可往以前查閱） -->
+        <div class="d-flex align-items-center gap-2 pb-1">
+            <button class="btn btn-sm btn-outline-light" onclick="changeDate(-1)"><i class="bi bi-chevron-left"></i> 前一日</button>
+            <input type="date" id="surgeryDateInput" class="form-control form-control-sm text-center fw-bold" onchange="loadPatientList()">
+            <button class="btn btn-sm btn-outline-light" onclick="setToday()">今日</button>
+        </div>
+    </header>
+
+    <!-- 統計摘要列 -->
+    <div class="container mt-3">
+        <div class="d-flex justify-content-between text-muted small px-1 mb-2">
+            <span id="summaryText">載入中...</span>
+            <span>點擊卡片進行掃描 / 交接</span>
+        </div>
+
+        <!-- 病人清單容器 -->
+        <div id="patientListContainer" class="d-flex flex-column gap-2"></div>
+    </div>
+
+    <!-- 彈出大卡片：QR Code 病人辨識 & 控台交接 -->
+    <div class="modal fade" id="actionModal" tabindex="-1" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered mx-2">
+            <div id="modalCardBody" class="modal-content scan-modal-content bg-verify-default p-3 shadow-lg">
+                
+                <!-- 頂部關閉與床號提示 -->
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="badge bg-dark fs-6 px-3 py-2" id="modalBedNo">床號：--</span>
+                    <button type="button" class="btn-close" onclick="closeActionModal()"></button>
+                </div>
+
+                <!-- 階段一：病房接病人（QR Code 掃描區） -->
+                <div id="stepScanSection">
+                    <div class="text-center mb-2">
+                        <small class="text-muted fw-bold">請掃描病人手圈 QR Code 進行辨識</small>
+                    </div>
+
+                    <!-- 置中 QR Code 掃描器 -->
+                    <div id="qr-reader-container" class="mb-3">
+                        <div id="qr-reader" style="width: 100%; height: 100%;"></div>
+                    </div>
+
+                    <!-- 掃描狀態提示訊息 -->
+                    <div id="scanFeedbackAlert" class="alert alert-secondary text-center py-2 mb-3 fw-bold" role="alert">
+                        等待掃描手圈條碼...
+                    </div>
+
+                    <!-- 開發測試輔助按鈕（正式上線可移除） -->
+                    <div class="d-flex justify-content-center gap-2 mb-3">
+                        <button type="button" class="btn btn-sm btn-outline-success" onclick="simulateScan(true)">[模擬] 掃描正確病歷號</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="simulateScan(false)">[模擬] 掃描錯誤條碼</button>
+                    </div>
+
+                    <!-- 病人詳細核對資訊 -->
+                    <div class="card border-0 bg-white bg-opacity-75 p-3 mb-3 rounded-3">
+                        <div class="row g-2 fs-6">
+                            <div class="col-12">
+                                <span class="text-muted">病歷號：</span>
+                                <strong class="fs-5 text-primary" id="modalChartNo">--</strong>
+                            </div>
+                            <div class="col-12">
+                                <span class="text-muted">姓名（性別）：</span>
+                                <strong class="fs-5" id="modalNameGender">--</strong>
+                            </div>
+                            <div class="col-12">
+                                <span class="text-muted">出生年月日（歲數）：</span>
+                                <strong id="modalBirthAge">--</strong>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 大大的登入按鈕（預設 disabled，辨識正確才可按） -->
+                    <button type="button" id="btnConfirmStart" class="btn btn-success btn-xl w-100 shadow" disabled onclick="confirmStartTransport()">
+                        <i class="bi bi-check-circle-fill me-2"></i>登入
+                    </button>
+                </div>
+
+                <!-- 階段二：已接病人傳送中 -> 手術室控台交接完成 -->
+                <div id="stepHandoverSection" class="d-none text-center py-3">
+                    <div class="mb-3">
+                        <span class="badge bg-warning text-dark fs-6 px-3 py-2 mb-2">傳送中（已於病房接出）</span>
+                        <h4 class="fw-bold mt-2" id="handoverPatientTitle">--</h4>
+                        <p class="text-muted mb-1" id="handoverChartNo">病歷號：--</p>
+                        <p class="text-primary fw-bold fs-5">出發時間（起）：<span id="handoverStartTime">--:--</span></p>
+                    </div>
+                    <hr>
+                    <p class="text-muted small mb-3">抵達手術室並與控台護理人員核對交接後，請點擊下方按鈕紀錄完成時間：</p>
+                    <button type="button" class="btn btn-primary btn-xl w-100 shadow" onclick="confirmCompleteTransport()">
+                        <i class="bi bi-clipboard2-check-fill me-2"></i>手術室控台交接完成
+                    </button>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // --- 模擬資料庫資料（實際專案請改為 fetch('/api/transport/list?date=...')） ---
+        const todayStr = new Date().toISOString().split('T')[0];
+        let mockDatabase = [
+            { id: 1, date: todayStr, chartNo: "1029384", name: "陳大文", gender: "男", birthDate: "1968-05-12", age: 58, bedNo: "7B-121", type: "Bed", startTime: null, endTime: null, status: 0 },
+            { id: 2, date: todayStr, chartNo: "2048591", name: "林美玲", gender: "女", birthDate: "1982-11-03", age: 44, bedNo: "8A-052", type: "Wheelchair", startTime: "08:15", endTime: null, status: 1 },
+            { id: 3, date: todayStr, chartNo: "3091827", name: "張志明", gender: "男", birthDate: "1955-02-20", age: 71, bedNo: "6C-081", type: "Bed", startTime: null, endTime: null, status: 0 },
+            { id: 4, date: todayStr, chartNo: "4019283", name: "黃淑芬", gender: "女", birthDate: "1990-08-19", age: 36, bedNo: "9B-011", type: "Wheelchair", startTime: "07:30", endTime: "07:48", status: 2 }
+        ];
+
+        let currentSelectedPatient = null;
+        let html5QrCode = null;
+        const actionModal = new bootstrap.Modal(document.getElementById('actionModal'));
+
+        // 初始化日期為今日
+        document.addEventListener("DOMContentLoaded", () => {
+            setToday();
+        });
+
+        function setToday() {
+            document.getElementById('surgeryDateInput').value = todayStr;
+            loadPatientList();
+        }
+
+        function changeDate(offsetDays) {
+            const input = document.getElementById('surgeryDateInput');
+            const d = new Date(input.value);
+            d.setDate(d.getDate() + offsetDays);
+            input.value = d.toISOString().split('T')[0];
+            loadPatientList();
+        }
+
+        // 渲染清單（未完成在上，已完成變淡灰色沉底）
+        function loadPatientList() {
+            const selectedDate = document.getElementById('surgeryDateInput').value;
+            const container = document.getElementById('patientListContainer');
+            container.innerHTML = '';
+
+            // 篩選日期並排序：status === 2 (已完成) 排在最後
+            let list = mockDatabase
+                .filter(p => p.date === selectedDate || selectedDate !== todayStr) // 示範用：非今日也顯示模擬資料結構
+                .sort((a, b) => (a.status === 2 ? 1 : 0) - (b.status === 2 ? 1 : 0));
+
+            // 若查詢過去日期，模擬歷史已完成的紀錄
+            if (selectedDate !== todayStr) {
+                list = [
+                    { id: 99, date: selectedDate, chartNo: "5566778", name: "李國華", gender: "男", birthDate: "1975-03-10", age: 51, bedNo: "5A-031", type: "Bed", startTime: "09:10", endTime: "09:26", status: 2 }
+                ];
+            }
+
+            const pendingCount = list.filter(x => x.status !== 2).length;
+            const doneCount = list.filter(x => x.status === 2).length;
+            document.getElementById('summaryText').innerText = `待傳送/進行中：${pendingCount} 筆 ｜ 已完成：${doneCount} 筆`;
+
+            list.forEach(p => {
+                // 狀態樣式判斷
+                let statusClass = 'status-pending';
+                let statusBadge = '<span class="badge bg-primary">待接送</span>';
+                if (p.status === 1) {
+                    statusClass = 'status-in-transit';
+                    statusBadge = '<span class="badge bg-warning text-dark">傳送中</span>';
+                } else if (p.status === 2) {
+                    statusClass = 'status-completed';
+                    statusBadge = '<span class="badge bg-secondary">已交接</span>';
+                }
+
+                // 臥床或輪椅圖示（顯示在右邊）
+                const transportIcon = p.type === 'Bed'
+                    ? `<i class="bi bi-hospital-bed"></i><span style="font-size:0.7rem;">臥床</span>`
+                    : `<i class="bi bi-person-wheelchair"></i><span style="font-size:0.7rem;">輪椅</span>`;
+
+                const cardHtml = `
+                    <div class="card patient-card ${statusClass} p-3" onclick="openPatientModal(${p.id})">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <!-- 左側主要資訊 -->
+                            <div class="flex-grow-1 pe-2">
+                                <div class="d-flex align-items-center gap-2 mb-1">
+                                    <span class="badge bg-dark fs-6">${p.bedNo}</span>
+                                    <span class="fw-bold fs-5">${p.name}（${p.gender}）</span>
+                                    <span class="text-muted fw-bold">${p.age}歲</span>
+                                    ${statusBadge}
+                                </div>
+                                <div class="text-muted small mb-2">
+                                    病歷號：<span class="fw-semibold">${p.chartNo}</span>
+                                </div>
+                                <!-- 起 / 迄 時間 -->
+                                <div class="d-flex gap-2">
+                                    <span class="time-badge"><strong>起：</strong>${p.startTime || '--:--'}</span>
+                                    <span class="time-badge"><strong>迄：</strong>${p.endTime || '--:--'}</span>
+                                </div>
+                            </div>
+
+                            <!-- 右側圖示：臥床 or 輪椅 -->
+                            <div class="transport-icon-box flex-shrink-0">
+                                ${transportIcon}
+                            </div>
+                        </div>
+                    </div>
+                `;
+                container.insertAdjacentHTML('beforeend', cardHtml);
+            });
+        }
+
+        // 點擊病人卡片彈出大 Card
+        function openPatientModal(id) {
+            const patient = mockDatabase.find(p => p.id === id);
+            if (!patient) return;
+
+            if (patient.status === 2) {
+                alert(`此病人已完成傳送（起：${patient.startTime} / 迄：${patient.endTime}）`);
+                return;
+            }
+
+            currentSelectedPatient = patient;
+            document.getElementById('modalBedNo').innerText = `床號：${patient.bedNo}`;
+
+            if (patient.status === 0) {
+                // 尚未接病人 -> 開啟 QR Code 掃描介面
+                resetModalVisualState();
+                document.getElementById('stepScanSection').classList.remove('d-none');
+                document.getElementById('stepHandoverSection').classList.add('d-none');
+
+                document.getElementById('modalChartNo').innerText = patient.chartNo;
+                document.getElementById('modalNameGender').innerText = `${patient.name}（${patient.gender}）`;
+                document.getElementById('modalBirthAge').innerText = `${patient.birthDate}（${patient.age}歲）`;
+
+                actionModal.show();
+                startQrScanner();
+            } else if (patient.status === 1) {
+                // 已在傳送中 -> 顯示手術室控台交接按鈕
+                document.getElementById('modalCardBody').className = 'modal-content scan-modal-content bg-verify-default p-3 shadow-lg';
+                document.getElementById('stepScanSection').classList.add('d-none');
+                document.getElementById('stepHandoverSection').classList.remove('d-none');
+
+                document.getElementById('handoverPatientTitle').innerText = `${patient.name}（${patient.gender} / ${patient.age}歲）`;
+                document.getElementById('handoverChartNo').innerText = `病歷號：${patient.chartNo}`;
+                document.getElementById('handoverStartTime').innerText = patient.startTime;
+
+                actionModal.show();
+            }
+        }
+
+        function resetModalVisualState() {
+            const modalBody = document.getElementById('modalCardBody');
+            modalBody.classList.remove('bg-verify-error', 'bg-verify-success');
+            modalBody.classList.add('bg-verify-default');
+
+            const alertBox = document.getElementById('scanFeedbackAlert');
+            alertBox.className = 'alert alert-secondary text-center py-2 mb-3 fw-bold';
+            alertBox.innerText = '等待掃描手圈條碼...';
+
+            document.getElementById('btnConfirmStart').disabled = true;
+        }
+
+        // 啟動手機後置鏡頭掃描 QR Code
+        function startQrScanner() {
+            html5QrCode = new Html5Qrcode("qr-reader");
+            const config = { fps: 10, qrbox: { width: 180, height: 180 } };
+
+            html5QrCode.start({ facingMode: "environment" }, config, (decodedText) => {
+                verifyScannedCode(decodedText.trim());
+            }).catch(err => {
+                console.warn("相機啟動失敗（可能非 HTTPS 環境或無相機）：", err);
+                document.getElementById('scanFeedbackAlert').innerText = '相機未開啟，可使用下方模擬按鈕測試';
+            });
+        }
+
+        function stopQrScanner() {
+            if (html5QrCode && html5QrCode.isScanning) {
+                html5QrCode.stop().then(() => html5QrCode.clear()).catch(e => console.error(e));
+            }
+        }
+
+        function closeActionModal() {
+            stopQrScanner();
+            actionModal.hide();
+        }
+
+        // 核心邏輯：比對掃描到的 QR Code 病歷號
+        function verifyScannedCode(scannedText) {
+            if (!currentSelectedPatient) return;
+
+            const modalBody = document.getElementById('modalCardBody');
+            const alertBox = document.getElementById('scanFeedbackAlert');
+            const btnLogin = document.getElementById('btnConfirmStart');
+
+            if (scannedText === currentSelectedPatient.chartNo) {
+                // 辨識正確 -> 底色淡綠色 + 「登入」按鈕解鎖可按
+                modalBody.classList.remove('bg-verify-default', 'bg-verify-error');
+                modalBody.classList.add('bg-verify-success');
+
+                alertBox.className = 'alert alert-success text-center py-2 mb-3 fw-bold';
+                alertBox.innerHTML = `<i class="bi bi-check-circle-fill me-1"></i>病人辨識正確！請按下方「登入」`;
+
+                btnLogin.disabled = false;
+                if (navigator.vibrate) navigator.vibrate(100); // 手機短震動回饋
+            } else {
+                // 辨識錯誤 -> 底色淡紅色 + 「登入」按鈕鎖定不可按
+                modalBody.classList.remove('bg-verify-default', 'bg-verify-success');
+                modalBody.classList.add('bg-verify-error');
+
+                alertBox.className = 'alert alert-danger text-center py-2 mb-3 fw-bold';
+                alertBox.innerHTML = `<i class="bi bi-exclamation-triangle-fill me-1"></i>辨識錯誤！掃描為：${scannedText}`;
+
+                btnLogin.disabled = true;
+                if (navigator.vibrate) navigator.vibrate([200, 100, 200]); // 錯誤警示長震動
+            }
+        }
+
+        // 測試模擬掃描用
+        function simulateScan(isMatch) {
+            if (!currentSelectedPatient) return;
+            const code = isMatch ? currentSelectedPatient.chartNo : "9999999";
+            verifyScannedCode(code);
+        }
+
+        // 按下「登入」：儲存病房接病人系統時間（起）
+        function confirmStartTransport() {
+            const nowTime = new Date().toTimeString().slice(0, 5);
+            // 實際專案請改為 fetch(`/api/transport/${currentSelectedPatient.id}/start`, { method: 'POST', ... })
+            currentSelectedPatient.startTime = nowTime;
+            currentSelectedPatient.status = 1;
+
+            closeActionModal();
+            loadPatientList();
+        }
+
+        // 按下「手術室控台交接完成」：儲存交接系統時間（迄）並沉底變淡灰
+        function confirmCompleteTransport() {
+            const nowTime = new Date().toTimeString().slice(0, 5);
+            // 實際專案請改為 fetch(`/api/transport/${currentSelectedPatient.id}/complete`, { method: 'POST' })
+            currentSelectedPatient.endTime = nowTime;
+            currentSelectedPatient.status = 2;
+
+            closeActionModal();
+            loadPatientList();
+        }
+    </script>
+</body>
+</html>
